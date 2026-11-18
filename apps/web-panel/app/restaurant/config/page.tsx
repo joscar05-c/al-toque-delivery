@@ -1,4 +1,5 @@
 import { createClient } from '@/utils/supabase/server';
+import { createServiceClient } from '@/utils/supabase/service';
 import { getSessionUser } from '@/utils/firebase/session';
 import { redirect } from 'next/navigation';
 import DeliveryConfigForm from './DeliveryConfigForm';
@@ -76,8 +77,9 @@ export default async function RestaurantConfigPage({ searchParams }: PageProps) 
     console.error('Error fetching delivery config:', configError);
   }
 
-  // 5. Obtener repartidores propios vinculados
-  const { data: drivers, error: driversError } = await supabase
+  // 5. Obtener repartidores propios vinculados (service client para leer datos de contacto tras validar dueño/admin)
+  const serviceSupabase = createServiceClient();
+  const { data: drivers, error: driversError } = await serviceSupabase
     .from('restaurant_drivers')
     .select('driver_id, is_active, created_at, users:driver_id (id, email, phone, name)')
     .eq('restaurant_id', restaurant.id)
@@ -145,7 +147,7 @@ export default async function RestaurantConfigPage({ searchParams }: PageProps) 
             </span>
           </div>
           <p className="text-xs mb-4" style={{ color: 'var(--ink-secondary)' }}>
-            Vincula a los repartidores motorizados de tu negocio mediante su correo o teléfono registrado en Al Toque para despachar órdenes.
+            Vincula a los repartidores aprobados por Administración en modalidad <strong>Flota Propia</strong> usando su correo o teléfono. Los pedidos aceptados se auto-asignarán al repartidor libre (0 pedidos en curso).
           </p>
           <DriverForm restaurantId={restaurant.id} />
           <DriverList drivers={drivers ?? []} restaurantId={restaurant.id} />

@@ -33,6 +33,8 @@ export type Database = {
           reference: string | null;
           type: Database['public']['Enums']['addresses_type_enum'];
           is_default: boolean;
+          latitude: number | null;
+          longitude: number | null;
           location: string | null;
           created_at: string;
           updated_at: string;
@@ -46,6 +48,8 @@ export type Database = {
           reference?: string | null;
           type?: Database['public']['Enums']['addresses_type_enum'];
           is_default?: boolean;
+          latitude?: number | null;
+          longitude?: number | null;
           location?: string | null;
           created_at?: string;
           updated_at?: string;
@@ -59,6 +63,8 @@ export type Database = {
           reference?: string | null;
           type?: Database['public']['Enums']['addresses_type_enum'];
           is_default?: boolean;
+          latitude?: number | null;
+          longitude?: number | null;
           location?: string | null;
           created_at?: string;
           updated_at?: string;
@@ -159,6 +165,7 @@ export type Database = {
           license_back_photo: string | null;
           vehicle_photo: string | null;
           status: Database['public']['Enums']['driver_applications_status_enum'];
+          requested_driver_type: 'platform' | 'restaurant_own';
           rejection_reason: string | null;
           reviewed_by: string | null;
           reviewed_at: string | null;
@@ -187,6 +194,7 @@ export type Database = {
           license_back_photo?: string | null;
           vehicle_photo?: string | null;
           status?: Database['public']['Enums']['driver_applications_status_enum'];
+          requested_driver_type?: 'platform' | 'restaurant_own';
           rejection_reason?: string | null;
           reviewed_by?: string | null;
           reviewed_at?: string | null;
@@ -215,6 +223,7 @@ export type Database = {
           license_back_photo?: string | null;
           vehicle_photo?: string | null;
           status?: Database['public']['Enums']['driver_applications_status_enum'];
+          requested_driver_type?: 'platform' | 'restaurant_own';
           rejection_reason?: string | null;
           reviewed_by?: string | null;
           reviewed_at?: string | null;
@@ -235,6 +244,87 @@ export type Database = {
             isOneToOne: false;
             referencedRelation: 'users';
             referencedColumns: ['id'];
+          },
+        ];
+      };
+      driver_types: {
+        Row: {
+          code: 'platform' | 'restaurant_own';
+          name: string;
+          description: string | null;
+          is_active: boolean;
+          created_at: string;
+        };
+        Insert: {
+          code: 'platform' | 'restaurant_own';
+          name: string;
+          description?: string | null;
+          is_active?: boolean;
+          created_at?: string;
+        };
+        Update: {
+          code?: 'platform' | 'restaurant_own';
+          name?: string;
+          description?: string | null;
+          is_active?: boolean;
+          created_at?: string;
+        };
+        Relationships: [];
+      };
+      driver_profiles: {
+        Row: {
+          user_id: string;
+          driver_type_code: 'platform' | 'restaurant_own';
+          vehicle_type: Database['public']['Enums']['driver_applications_vehicle_type_enum'] | null;
+          vehicle_plate: string | null;
+          vehicle_brand: string | null;
+          vehicle_model: string | null;
+          license_number: string | null;
+          approved_by: string | null;
+          approved_at: string | null;
+          created_at: string;
+          updated_at: string;
+        };
+        Insert: {
+          user_id: string;
+          driver_type_code?: 'platform' | 'restaurant_own';
+          vehicle_type?: Database['public']['Enums']['driver_applications_vehicle_type_enum'] | null;
+          vehicle_plate?: string | null;
+          vehicle_brand?: string | null;
+          vehicle_model?: string | null;
+          license_number?: string | null;
+          approved_by?: string | null;
+          approved_at?: string | null;
+          created_at?: string;
+          updated_at?: string;
+        };
+        Update: {
+          user_id?: string;
+          driver_type_code?: 'platform' | 'restaurant_own';
+          vehicle_type?: Database['public']['Enums']['driver_applications_vehicle_type_enum'] | null;
+          vehicle_plate?: string | null;
+          vehicle_brand?: string | null;
+          vehicle_model?: string | null;
+          license_number?: string | null;
+          approved_by?: string | null;
+          approved_at?: string | null;
+          created_at?: string;
+          updated_at?: string;
+        };
+        Relationships: [
+          {
+            foreignKeyName: 'driver_profiles_user_id_fkey';
+            columns: ['user_id'];
+            isOneToOne: true;
+            referencedRelation: 'users';
+            referencedColumns: ['id'];
+          },
+          {
+            foreignKeyName: 'driver_profiles_driver_type_code_fkey';
+            columns: ['driver_type_code'];
+            isOneToOne: false;
+            referencedRelation: 'driver_types';
+            referencedColumns: ['code'];
           },
         ];
       };
@@ -486,6 +576,76 @@ export type Database = {
           },
         ];
       };
+      notifications: {
+        Row: {
+          id: string;
+          user_id: string;
+          title: string;
+          body: string;
+          type: string;
+          reference_id: string | null;
+          data: Json;
+          is_read: boolean;
+          created_at: string;
+        };
+        Insert: {
+          id?: string;
+          user_id: string;
+          title: string;
+          body: string;
+          type: string;
+          reference_id?: string | null;
+          data?: Json;
+          is_read?: boolean;
+          created_at?: string;
+        };
+        Update: {
+          id?: string;
+          user_id?: string;
+          title?: string;
+          body?: string;
+          type?: string;
+          reference_id?: string | null;
+          data?: Json;
+          is_read?: boolean;
+          created_at?: string;
+        };
+        Relationships: [
+          {
+            foreignKeyName: 'notifications_user_id_fkey';
+            columns: ['user_id'];
+            isOneToOne: false;
+            referencedRelation: 'users';
+            referencedColumns: ['id'];
+          },
+        ];
+      };
+      order_delivery_pins: {
+        Row: {
+          created_at: string;
+          order_id: string;
+          pin: string;
+        };
+        Insert: {
+          created_at?: string;
+          order_id: string;
+          pin?: string;
+        };
+        Update: {
+          created_at?: string;
+          order_id?: string;
+          pin?: string;
+        };
+        Relationships: [
+          {
+            foreignKeyName: 'order_delivery_pins_order_id_fkey';
+            columns: ['order_id'];
+            isOneToOne: true;
+            referencedRelation: 'orders';
+            referencedColumns: ['id'];
+          },
+        ];
+      };
       order_items: {
         Row: {
           id: string;
@@ -619,6 +779,9 @@ export type Database = {
           total: number;
           notes: string | null;
           deliveryAddress: string | null;
+          delivery_latitude: number | null;
+          delivery_longitude: number | null;
+          fulfillment_type: 'delivery' | 'pickup';
           estimated_prep_time: number | null;
           estimated_ready_time: string | null;
           confirmed_at: string | null;
@@ -634,6 +797,9 @@ export type Database = {
           total: number;
           notes?: string | null;
           deliveryAddress?: string | null;
+          delivery_latitude?: number | null;
+          delivery_longitude?: number | null;
+          fulfillment_type?: 'delivery' | 'pickup';
           estimated_prep_time?: number | null;
           estimated_ready_time?: string | null;
           confirmed_at?: string | null;
@@ -649,6 +815,9 @@ export type Database = {
           total?: number;
           notes?: string | null;
           deliveryAddress?: string | null;
+          delivery_latitude?: number | null;
+          delivery_longitude?: number | null;
+          fulfillment_type?: 'delivery' | 'pickup';
           estimated_prep_time?: number | null;
           estimated_ready_time?: string | null;
           confirmed_at?: string | null;
@@ -933,6 +1102,8 @@ export type Database = {
           total_reviews: number;
           is_partner: boolean;
           sales_count: number;
+          latitude: number | null;
+          longitude: number | null;
           location: string | null;
           created_at: string;
           updated_at: string;
@@ -948,6 +1119,8 @@ export type Database = {
           image_url?: string | null;
           average_prep_time?: number;
           is_active?: boolean;
+          latitude?: number | null;
+          longitude?: number | null;
           location?: string | null;
           rating?: number | null;
           total_reviews?: number;
@@ -967,6 +1140,8 @@ export type Database = {
           image_url?: string | null;
           average_prep_time?: number;
           is_active?: boolean;
+          latitude?: number | null;
+          longitude?: number | null;
           location?: string | null;
           rating?: number | null;
           total_reviews?: number;
@@ -1191,6 +1366,33 @@ export type Database = {
         };
         Returns: string;
       };
+      get_driver_orders: {
+        Args: { p_include_history?: boolean };
+        Returns: DriverOrderRpcRow[];
+      };
+      get_driver_order_detail: {
+        Args: { p_order_id: string };
+        Returns: DriverOrderRpcRow[];
+      };
+      driver_claim_order: {
+        Args: { p_order_id: string };
+        Returns: Database['public']['Tables']['orders']['Row'];
+      };
+      driver_complete_delivery: {
+        Args: { p_order_id: string; p_pin: string };
+        Returns: Database['public']['Tables']['orders']['Row'];
+      };
+      auto_assign_restaurant_driver: {
+        Args: { p_order_id: string };
+        Returns: string | null;
+      };
+      admin_approve_driver_application: {
+        Args: {
+          p_application_id: string;
+          p_driver_type_code?: string | null;
+        };
+        Returns: undefined;
+      };
     };
     Enums: {
       roles_name_enum: 'client' | 'driver' | 'restaurant_owner' | 'admin';
@@ -1245,6 +1447,34 @@ export type RoleName = Enums<'roles_name_enum'>;
 export type User = Tables<'users'>;
 export type Address = Tables<'addresses'>;
 
+export interface DriverOrderRpcRow {
+  id: string;
+  status: Database['public']['Enums']['orders_status_enum'];
+  total: number;
+  notes: string | null;
+  deliveryAddress: string | null;
+  delivery_latitude: number | null;
+  delivery_longitude: number | null;
+  fulfillment_type: 'delivery' | 'pickup';
+  estimated_prep_time: number | null;
+  estimated_ready_time: string | null;
+  confirmed_at: string | null;
+  created_at: string;
+  updated_at: string;
+  client_id: string | null;
+  driver_id: string | null;
+  restaurant_id: string | null;
+  client_name: string | null;
+  client_phone: string | null;
+  restaurant_name: string | null;
+  restaurant_address: string | null;
+  restaurant_phone: string | null;
+  restaurant_city: string | null;
+  restaurant_latitude: number | null;
+  restaurant_longitude: number | null;
+  delivery_type: string | null;
+}
+
 export type Restaurant = Tables<'restaurants'>;
 export type RestaurantCategory = Tables<'restaurant_categories'>;
 export type RestaurantDeliveryConfig = Tables<'restaurant_delivery_config'>;
@@ -1256,10 +1486,14 @@ export type MenuOptionGroup = Tables<'menu_option_groups'>;
 export type MenuOption = Tables<'menu_options'>;
 
 export type Order = Tables<'orders'>;
+export type OrderDeliveryPin = Tables<'order_delivery_pins'>;
 export type OrderItem = Tables<'order_items'>;
 export type OrderPayment = Tables<'order_payments'>;
 export type OrderStatus = Enums<'orders_status_enum'>;
 
+export type DriverTypeCode = 'platform' | 'restaurant_own';
+export type DriverType = Tables<'driver_types'>;
+export type DriverProfile = Tables<'driver_profiles'>;
 export type DriverLocation = Tables<'driver_locations'>;
 export type DriverApplication = Tables<'driver_applications'>;
 
@@ -1267,6 +1501,7 @@ export type Category = Tables<'categories'>;
 export type PaymentMethod = Tables<'payment_methods'>;
 export type Review = Tables<'reviews'>;
 export type DeviceToken = Tables<'device_tokens'>;
+export type NotificationRow = Tables<'notifications'>;
 
 /** Perfil de public.users con el nombre del rol embebido (join roles). */
 export type UserProfile = User & {

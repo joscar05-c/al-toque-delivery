@@ -11,7 +11,7 @@ import type {
   TablesInsert,
 } from '@delivery/shared';
 
-/** Pedido con datos b├ísicos del restaurante embebido (join N:1). */
+/** Pedido con datos básicos del restaurante embebido (join N:1). */
 export type OrderWithRestaurant = Order & {
   restaurants: Pick<Restaurant, 'name' | 'image_url'> | null;
 };
@@ -30,6 +30,7 @@ export interface OrderFullDetail {
   order: OrderDetail;
   items: OrderItemWithMenuItem[];
   payment: OrderPayment | null;
+  deliveryPin: string | null;
 }
 
 /** Pedidos del cliente, más recientes primero. */
@@ -43,15 +44,15 @@ export async function fetchClientOrders(
     .order('created_at', { ascending: false });
 
   if (error) throw error;
-  // Cast expl├¡cito: la forma del join la documenta el DTO.
+  // Cast explícito: la forma del join la documenta el DTO.
   return (data ?? []) as OrderWithRestaurant[];
 }
 
-/** Detalle completo: pedido + restaurante, items + platos, y pago (1:1). */
+/** Detalle completo: pedido + restaurante, items + platos, pago (1:1) y PIN privado. */
 export async function fetchOrderDetail(
   orderId: string,
 ): Promise<OrderFullDetail> {
-  const [orderRes, itemsRes, paymentRes] = await Promise.all([
+  const [orderRes, itemsRes, paymentRes, pinRes] = await Promise.all([
     supabase
       .from('orders')
       .select('*, restaurants(name, phone, address)')
@@ -66,6 +67,11 @@ export async function fetchOrderDetail(
       .select('*')
       .eq('order_id', orderId)
       .maybeSingle(),
+    supabase
+      .from('order_delivery_pins')
+      .select('pin')
+      .eq('order_id', orderId)
+      .maybeSingle(),
   ]);
 
   if (orderRes.error) throw orderRes.error;
@@ -76,6 +82,7 @@ export async function fetchOrderDetail(
     order: orderRes.data as OrderDetail,
     items: (itemsRes.data ?? []) as OrderItemWithMenuItem[],
     payment: paymentRes.data,
+    deliveryPin: pinRes.error ? null : (pinRes.data?.pin ?? null),
   };
 }
 
@@ -105,15 +112,18 @@ export async function createOrder(input: CreateOrderInput): Promise<Order> {
   const deliveryAddress = isPickup
     ? `Recojo en Tienda${input.restaurantAddress ? ` · ${input.restaurantAddress}` : ''}`
     : `${input.address?.street}, ${input.address?.city}` +
-      (input.address?.reference ? ` · ${input.address?.reference}` : '');
+    (input.address?.reference ? ` · ${input.address?.reference}` : '');
 
-  // 1. Cabecera del pedido (deliveryAddress = texto plano de la dirección o Recojo en Tienda).
+  // 1. Cabecera del pedido (deliveryAddress = texto plano + coordenadas reales de entrega).
   const { data: order, error: orderError } = await supabase
     .from('orders')
     .insert({
       client_id: input.clientId,
       restaurant_id: input.restaurantId,
       deliveryAddress,
+      delivery_latitude: isPickup ? null : (input.address?.latitude ?? null),
+      delivery_longitude: isPickup ? null : (input.address?.longitude ?? null),
+      fulfillment_type: isPickup ? 'pickup' : 'delivery',
       total: input.total,
       status: 'pending',
     } satisfies TablesInsert<'orders'>)

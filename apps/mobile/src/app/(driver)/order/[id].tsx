@@ -5,92 +5,85 @@ import { useCallback, useEffect, useState } from 'react';
 import {
   ActivityIndicator,
   Alert,
+  Modal,
   Pressable,
+  RefreshControl,
   ScrollView,
   Text,
+  TextInput,
   View,
 } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 
+import { DriverOrderRouteMap } from '@/components/DriverOrderRouteMap';
 import { OrderStatusBadge } from '@/components/OrderStatusBadge';
+import {
+  claimDriverOrder,
+  completeDriverOrderDelivery,
+  fetchDriverOrderById,
+  type DriverOrder,
+} from '@/lib/driverOrders';
+import { callPhoneNumber } from '@/lib/contact';
 import { formatPrice } from '@/lib/format';
 import { supabase } from '@/lib/supabase';
 import { useAuthStore } from '@/store/authStore';
+import { useDriverStore } from '@/store/driverStore';
 import type {
-  Address,
   MenuItem,
-  Order,
   OrderItem,
   OrderStatus,
-  User,
 } from '@delivery/shared';
-
-type DriverOrderDetail = Order & {
-  client: Pick<User, 'name' | 'phone'> | null;
-};
 
 type DriverOrderItem = OrderItem & {
   menu_items: Pick<MenuItem, 'name' | 'image_url'> | null;
 };
 
 interface DriverOrderData {
-  order: DriverOrderDetail;
+  order: DriverOrder;
   items: DriverOrderItem[];
-  address: Pick<Address, 'street' | 'city' | 'reference'> | null;
 }
 
 /** Pedido detalle, dirección de entrega y acciones del repartidor. */
 export default function DriverOrderDetailScreen() {
   const { id } = useLocalSearchParams<{ id: string }>();
   const driverId = useAuthStore((state) => state.session?.user.id);
+  const driverCoords = useDriverStore((state) => state.coords);
 
   const [data, setData] = useState<DriverOrderData | null>(null);
   const [isLoading, setIsLoading] = useState(true);
+  const [isRefreshing, setIsRefreshing] = useState(false);
   const [isUpdating, setIsUpdating] = useState(false);
   const [error, setError] = useState<string | null>(null);
+
+  // Estado del modal de verificación de código PIN (4 dígitos)
+  const [showPinModal, setShowPinModal] = useState(false);
+  const [pinInput, setPinInput] = useState('');
+  const [pinError, setPinError] = useState<string | null>(null);
 
   const loadOrder = useCallback(async (): Promise<DriverOrderData> => {
     if (!id) throw new Error('Pedido inválido');
 
-    const { data: orderData, error: orderError } = await supabase
-      .from('orders')
-      .select('*, client:users!FK_505ba3689ef2763acd6c4fc93a4(name, phone)')
-      .eq('id', id)
-      .single();
-
-    if (orderError) throw orderError;
-
-    const order = orderData as DriverOrderDetail;
-    const [itemsResult, addressResult] = await Promise.all([
+    const [order, itemsResult] = await Promise.all([
+      fetchDriverOrderById(id),
       supabase
         .from('order_items')
         .select('*, menu_items(name, image_url)')
-        .eq('order_id', id)
-        .order('created_at', { ascending: true }),
-      order.client_id
-        ? supabase
-            .from('addresses')
-            .select('street, city, reference')
-            .eq('user_id', order.client_id)
-            .order('is_default', { ascending: false })
-            .order('created_at', { ascending: false })
-            .limit(1)
-            .maybeSingle()
-        : Promise.resolve({ data: null, error: null }),
+        .eq('order_id', id),
     ]);
 
-    if (itemsResult.error) throw itemsResult.error;
+    if (!order) throw new Error('Pedido no encontrado o ya asignado a otro repartidor.');
+    if (itemsResult.error) throw new Error(itemsResult.error.message);
 
     return {
       order,
       items: (itemsResult.data ?? []) as DriverOrderItem[],
-      // deliveryAddress es la dirección guardada al crear el pedido; addresses es fallback.
-      address: addressResult.error ? null : addressResult.data,
     };
   }, [id]);
 
+  // Carga inicial + suscripción Realtime a cambios del pedido
   useEffect(() => {
     let cancelled = false;
+    if (!id) return;
 
     loadOrder()
       .then((result) => {
@@ -106,44 +99,77 @@ export default function DriverOrderDetailScreen() {
         if (!cancelled) setIsLoading(false);
       });
 
+    const channel = supabase
+      .channel(`driver_order_detail_${id}_${Date.now()}`)
+      .on(
+        'postgres_changes',
+        {
+          event: 'UPDATE',
+          schema: 'public',
+          table: 'orders',
+          filter: `id=eq.${id}`,
+        },
+        () => {
+          void loadOrder()
+            .then((result) => {
+              if (cancelled) return;
+              setData(result);
+              setError(null);
+            })
+            .catch((e: unknown) => {
+              if (!cancelled) {
+                setError(
+                  e instanceof Error
+                    ? e.message
+                    : 'El pedido ya no está disponible.',
+                );
+              }
+            });
+        },
+      )
+      .subscribe();
+
     return () => {
       cancelled = true;
+      supabase.removeChannel(channel);
     };
-  }, [loadOrder]);
+  }, [id, loadOrder]);
 
-  const updateStatus = async (status: OrderStatus) => {
+  const handleRefresh = () => {
+    if (!id || isRefreshing) return;
+    setIsRefreshing(true);
+    void loadOrder()
+      .then((result) => {
+        setData(result);
+        setError(null);
+      })
+      .catch((e: unknown) => {
+        setError(e instanceof Error ? e.message : 'Error recargando pedido');
+      })
+      .finally(() => {
+        setIsRefreshing(false);
+      });
+  };
+
+  const handleAction = async (actionType: 'claim' | OrderStatus) => {
     if (!data || !driverId || isUpdating) return;
+
+    if (actionType === 'delivered') {
+      setPinInput('');
+      setPinError(null);
+      setShowPinModal(true);
+      return;
+    }
 
     setIsUpdating(true);
     try {
-      if (data.order.status === 'pending' && status === 'accepted') {
-        // Solo puede aceptar pedidos del restaurante que lo tiene asignado.
-        const { data: assignment, error: assignmentError } = await supabase
-          .from('restaurant_drivers')
-          .select('id')
-          .eq('driver_id', driverId)
-          .eq('restaurant_id', data.order.restaurant_id ?? '')
-          .eq('is_active', true)
-          .maybeSingle();
-
-        if (assignmentError) throw assignmentError;
-        if (!assignment) throw new Error('No estás asignado a este restaurante.');
-
-        const { data: updated, error: updateError } = await supabase
-          .from('orders')
-          .update({ status: 'accepted', driver_id: driverId })
-          .eq('id', data.order.id)
-          .eq('status', 'pending')
-          .select('id')
-          .maybeSingle();
-
-        if (updateError) throw updateError;
-        if (!updated) throw new Error('El pedido ya fue actualizado.');
+      if (actionType === 'claim') {
+        await claimDriverOrder(data.order.id);
       } else {
-        // Recogida/entrega solo para el pedido asignado a este repartidor.
+        // Recogida solo para el pedido asignado a este repartidor.
         const { data: updated, error: updateError } = await supabase
           .from('orders')
-          .update({ status })
+          .update({ status: actionType, updated_at: new Date().toISOString() })
           .eq('id', data.order.id)
           .eq('driver_id', driverId)
           .eq('status', data.order.status)
@@ -159,6 +185,32 @@ export default function DriverOrderDetailScreen() {
       Alert.alert(
         'No se pudo actualizar',
         e instanceof Error ? e.message : 'Inténtalo de nuevo.',
+      );
+    } finally {
+      setIsUpdating(false);
+    }
+  };
+
+  const handleConfirmPinDelivery = async () => {
+    if (!data || !driverId || isUpdating) return;
+    const cleanPin = pinInput.replace(/\D/g, '').slice(0, 4);
+    if (cleanPin.length !== 4) {
+      setPinError('Ingresa los 4 dígitos del código PIN del cliente.');
+      return;
+    }
+
+    setIsUpdating(true);
+    setPinError(null);
+    try {
+      await completeDriverOrderDelivery(data.order.id, cleanPin);
+      setShowPinModal(false);
+      setPinInput('');
+      setData(await loadOrder());
+    } catch (e) {
+      setPinError(
+        e instanceof Error
+          ? e.message
+          : 'Código PIN incorrecto. Verifica con el cliente.',
       );
     } finally {
       setIsUpdating(false);
@@ -192,21 +244,26 @@ export default function DriverOrderDetailScreen() {
     );
   }
 
-  const { order, items, address } = data;
-  const deliveryAddress =
-    order.deliveryAddress ??
-    [address?.street, address?.city, address?.reference]
-      .filter(Boolean)
-      .join(', ');
+  const { order, items } = data;
+  const deliveryAddress = order.deliveryAddress ?? '';
 
-  const action =
-    order.status === 'pending'
-      ? { label: 'Aceptar Pedido', nextStatus: 'accepted' as const }
-      : order.status === 'ready'
-        ? { label: 'Recogí el pedido', nextStatus: 'picked_up' as const }
-        : order.status === 'picked_up'
-          ? { label: 'Entregado al cliente', nextStatus: 'delivered' as const }
-          : null;
+  const isUnclaimed =
+    !order.driver_id &&
+    (order.status === 'pending' ||
+      order.status === 'accepted' ||
+      order.status === 'preparing' ||
+      order.status === 'ready');
+
+  const action: { label: string; actionType: 'claim' | OrderStatus } | null = isUnclaimed
+    ? {
+      label: 'Tomar este Pedido',
+      actionType: 'claim',
+    }
+    : order.driver_id === driverId && order.status === 'ready'
+      ? { label: 'Recogí el pedido', actionType: 'picked_up' }
+      : order.driver_id === driverId && order.status === 'picked_up'
+        ? { label: 'Entregado al cliente', actionType: 'delivered' }
+        : null;
 
   return (
     <SafeAreaView edges={['top']} className="flex-1 bg-slate-50">
@@ -224,7 +281,16 @@ export default function DriverOrderDetailScreen() {
         <OrderStatusBadge status={order.status} />
       </View>
 
-      <ScrollView contentContainerStyle={{ padding: 16, gap: 16 }}>
+      <ScrollView
+        contentContainerStyle={{ padding: 16, gap: 16 }}
+        refreshControl={
+          <RefreshControl
+            refreshing={isRefreshing}
+            onRefresh={handleRefresh}
+            tintColor="#208AEF"
+          />
+        }
+      >
         {/* Cliente */}
         <View className="gap-2 rounded-2xl border border-slate-200 bg-white p-4">
           <Text className="text-xs font-semibold uppercase text-slate-400">
@@ -234,24 +300,123 @@ export default function DriverOrderDetailScreen() {
             {order.client?.name ?? 'Cliente'}
           </Text>
           {order.client?.phone && (
-            <View className="flex-row items-center gap-2">
-              <Ionicons name="call-outline" size={16} color="#64748B" />
-              <Text className="text-sm text-slate-600">{order.client.phone}</Text>
+            <View className="mt-1 flex-row items-center justify-between gap-2">
+              <View className="flex-row items-center gap-2">
+                <Ionicons name="call-outline" size={16} color="#64748B" />
+                <Text className="text-sm text-slate-600">{order.client.phone}</Text>
+              </View>
+              <Pressable
+                onPress={() =>
+                  void callPhoneNumber(
+                    order.client?.phone,
+                    'El cliente no tiene teléfono registrado.',
+                  )
+                }
+                accessibilityRole="button"
+                accessibilityLabel="Llamar al cliente"
+                className="flex-row items-center gap-1.5 rounded-full bg-primary px-3.5 py-1.5 active:opacity-80"
+              >
+                <Ionicons name="call" size={14} color="#FFFFFF" />
+                <Text className="text-xs font-bold text-white">
+                  Llamar cliente
+                </Text>
+              </Pressable>
             </View>
           )}
         </View>
 
-        {/* Dirección / mapa estático */}
+        {/* Ruta y Mapa Google Cloud (Mismo SDK que Selector de Dirección del Cliente) */}
         <View className="gap-3 rounded-2xl border border-slate-200 bg-white p-4">
-          <Text className="text-xs font-semibold uppercase text-slate-400">
-            Dirección de entrega
-          </Text>
-          <View className="min-h-28 items-center justify-center gap-2 rounded-xl bg-slate-100 px-4 py-5">
-            <Ionicons name="map-outline" size={30} color="#208AEF" />
-            <Text className="text-center text-sm font-medium text-slate-700">
+          <View className="flex-row items-center justify-between gap-2">
+            <Text className="text-xs font-semibold uppercase text-slate-400">
+              Recorrido y Entrega
+            </Text>
+            {order.restaurant && (
+              <Text className="text-xs font-bold text-amber-700" numberOfLines={1}>
+                🏪 {order.restaurant.name}
+              </Text>
+            )}
+          </View>
+
+          <DriverOrderRouteMap
+            restaurantName={order.restaurant?.name ?? 'Restaurante'}
+            restaurantCoords={
+              order.restaurant?.latitude != null &&
+              order.restaurant?.longitude != null
+                ? {
+                    latitude: order.restaurant.latitude,
+                    longitude: order.restaurant.longitude,
+                  }
+                : null
+            }
+            deliveryCoords={
+              order.delivery_latitude != null &&
+              order.delivery_longitude != null
+                ? {
+                    latitude: order.delivery_latitude,
+                    longitude: order.delivery_longitude,
+                  }
+                : null
+            }
+            driverCoords={
+              driverCoords
+                ? {
+                    latitude: driverCoords.latitude,
+                    longitude: driverCoords.longitude,
+                  }
+                : null
+            }
+            isHeadingToClient={
+              order.status === 'picked_up' || order.status === 'delivered'
+            }
+            fallbackDestinationQuery={
+              order.status === 'picked_up' || order.status === 'delivered'
+                ? deliveryAddress || 'Bagua Grande, Amazonas'
+                : order.restaurant
+                  ? `${order.restaurant.name}, ${order.restaurant.address || 'Bagua'}`
+                  : deliveryAddress || 'Bagua Grande, Amazonas'
+            }
+          />
+
+          <View className="gap-1.5 rounded-xl bg-slate-50 p-3">
+            {order.restaurant?.address && (
+              <Text className="text-xs text-slate-600">
+                <Text className="font-bold text-amber-700">Recojo: </Text>
+                {order.restaurant.address}
+              </Text>
+            )}
+            <Text className="text-xs text-slate-700">
+              <Text className="font-bold text-primary">Entrega: </Text>
               {deliveryAddress || 'Dirección no disponible'}
             </Text>
           </View>
+
+          {order.restaurant?.phone && (
+            <View className="flex-row items-center justify-between gap-2 rounded-xl border border-amber-200 bg-amber-50/70 px-3 py-2">
+              <View className="flex-row items-center gap-1.5">
+                <Ionicons name="storefront-outline" size={15} color="#B45309" />
+                <Text className="text-xs font-medium text-amber-900">
+                  {order.restaurant.phone}
+                </Text>
+              </View>
+              <Pressable
+                onPress={() =>
+                  void callPhoneNumber(
+                    order.restaurant?.phone,
+                    'El restaurante no tiene teléfono registrado.',
+                  )
+                }
+                accessibilityRole="button"
+                accessibilityLabel="Llamar al restaurante"
+                className="flex-row items-center gap-1.5 rounded-full bg-amber-500 px-3 py-1.5 active:opacity-80"
+              >
+                <Ionicons name="call" size={13} color="#FFFFFF" />
+                <Text className="text-xs font-bold text-white">
+                  Llamar restaurante
+                </Text>
+              </Pressable>
+            </View>
+          )}
         </View>
 
         {/* Resumen */}
@@ -281,7 +446,7 @@ export default function DriverOrderDetailScreen() {
                 </Text>
                 {Array.isArray(item.options) && item.options.length > 0 && (
                   <Text className="text-xs text-slate-400 mt-0.5">
-                    {(item.options as Array<{ optionName: string }>).map((o) => o.optionName).join(', ')}
+                    {(item.options as { optionName: string }[]).map((o) => o.optionName).join(', ')}
                   </Text>
                 )}
               </View>
@@ -301,14 +466,13 @@ export default function DriverOrderDetailScreen() {
       </ScrollView>
 
       {/* Acción disponible según estado actual */}
-      {action && (
+      {action ? (
         <View className="bg-white p-4">
           <Pressable
-            onPress={() => updateStatus(action.nextStatus)}
+            onPress={() => handleAction(action.actionType)}
             disabled={isUpdating}
-            className={`flex-row items-center justify-center gap-2 rounded-xl py-4 ${
-              isUpdating ? 'bg-primary/60' : 'bg-primary active:opacity-80'
-            }`}
+            className={`flex-row items-center justify-center gap-2 rounded-xl py-4 ${isUpdating ? 'bg-primary/60' : 'bg-primary active:opacity-80'
+              }`}
           >
             {isUpdating ? (
               <ActivityIndicator color="#fff" />
@@ -319,7 +483,119 @@ export default function DriverOrderDetailScreen() {
             )}
           </Pressable>
         </View>
-      )}
+      ) : order.driver_id === driverId &&
+        (order.status === 'pending' ||
+          order.status === 'accepted' ||
+          order.status === 'preparing') ? (
+        <View className="border-t border-slate-100 bg-white px-4 py-3.5">
+          <View className="flex-row items-center justify-center gap-2 rounded-xl bg-amber-50 px-4 py-3">
+            <Ionicons name="time-outline" size={18} color="#D97706" />
+            <Text className="text-xs font-semibold text-amber-800">
+              Esperando que el restaurante marque el pedido como Listo…
+            </Text>
+          </View>
+        </View>
+      ) : null}
+
+      {/* Modal para confirmar entrega con código PIN de 4 dígitos */}
+      <Modal
+        visible={showPinModal}
+        transparent
+        animationType="fade"
+        onRequestClose={() => {
+          if (!isUpdating) setShowPinModal(false);
+        }}
+      >
+        <View className="flex-1 items-center justify-center bg-black/50 px-6">
+          <View className="w-full max-w-sm rounded-3xl bg-white p-6 gap-4 shadow-lg">
+            <View className="flex-row items-center justify-between">
+              <View className="flex-row items-center gap-2.5">
+                <View className="h-10 w-10 items-center justify-center rounded-2xl bg-blue-50">
+                  <Ionicons
+                    name="shield-checkmark-outline"
+                    size={22}
+                    color="#208AEF"
+                  />
+                </View>
+                <View>
+                  <Text className="text-base font-bold text-slate-900">
+                    Confirmar Entrega
+                  </Text>
+                  <Text className="text-xs text-slate-500">
+                    Solicita el código PIN al cliente
+                  </Text>
+                </View>
+              </View>
+
+              <Pressable
+                onPress={() => {
+                  if (!isUpdating) setShowPinModal(false);
+                }}
+                className="h-8 w-8 items-center justify-center rounded-full bg-slate-100"
+              >
+                <Ionicons name="close" size={18} color="#64748B" />
+              </Pressable>
+            </View>
+
+            <Text className="text-xs leading-4 text-slate-600">
+              Ingresa el código de 4 dígitos que aparece en la pantalla del pedido del cliente ({order.client?.name ?? 'Cliente'}).
+            </Text>
+
+            <TextInput
+              value={pinInput}
+              onChangeText={(text) => {
+                setPinInput(text.replace(/\D/g, '').slice(0, 4));
+                if (pinError) setPinError(null);
+              }}
+              placeholder="0000"
+              placeholderTextColor="#CBD5E1"
+              keyboardType="number-pad"
+              maxLength={4}
+              autoFocus
+              className="rounded-2xl border border-slate-200 bg-slate-50 px-4 py-3.5 text-center text-2xl font-black tracking-[12px] text-slate-900"
+            />
+
+            {pinError && (
+              <View className="flex-row items-center gap-2 rounded-xl bg-red-50 px-3 py-2.5">
+                <Ionicons name="alert-circle" size={16} color="#DC2626" />
+                <Text className="flex-1 text-xs font-semibold text-red-700">
+                  {pinError}
+                </Text>
+              </View>
+            )}
+
+            <View className="flex-row gap-2.5 pt-1">
+              <Pressable
+                onPress={() => setShowPinModal(false)}
+                disabled={isUpdating}
+                className="flex-1 items-center justify-center rounded-xl border border-slate-200 bg-white py-3.5 active:bg-slate-50"
+              >
+                <Text className="text-sm font-bold text-slate-600">
+                  Cancelar
+                </Text>
+              </Pressable>
+
+              <Pressable
+                onPress={() => void handleConfirmPinDelivery()}
+                disabled={isUpdating || pinInput.length !== 4}
+                className={`flex-1 items-center justify-center rounded-xl py-3.5 ${
+                  isUpdating || pinInput.length !== 4
+                    ? 'bg-primary/50'
+                    : 'bg-primary active:opacity-85'
+                }`}
+              >
+                {isUpdating ? (
+                  <ActivityIndicator size="small" color="#fff" />
+                ) : (
+                  <Text className="text-sm font-bold text-white">
+                    Confirmar
+                  </Text>
+                )}
+              </Pressable>
+            </View>
+          </View>
+        </View>
+      </Modal>
     </SafeAreaView>
   );
 }

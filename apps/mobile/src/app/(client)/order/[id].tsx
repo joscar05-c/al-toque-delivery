@@ -13,33 +13,34 @@ import { SafeAreaView } from 'react-native-safe-area-context';
 
 import { OrderStatusBadge } from '@/components/OrderStatusBadge';
 import { DriverTrackingMap } from '@/components/DriverTrackingMap';
+import { callPhoneNumber } from '@/lib/contact';
 import { formatDateTime, formatPrice } from '@/lib/format';
 import {
   fetchOrderDetail,
   type OrderFullDetail,
 } from '@/lib/orders';
 import { supabase } from '@/lib/supabase';
-import type { Order, OrderStatus } from '@delivery/shared';
+import type { Order, OrderPayment, OrderStatus } from '@delivery/shared';
 
 type IconName = React.ComponentProps<typeof Ionicons>['name'];
 
-// Timeline de 5 pasos (el enum tiene 'ready'/'cancelled': se manejan aparte).
+// Timeline de 6 pasos en vivo (incluye 'ready'; 'cancelled' se maneja aparte).
 const STEPS: { key: OrderStatus; label: string; icon: IconName }[] = [
   { key: 'pending', label: 'Pedido recibido', icon: 'receipt-outline' },
-  { key: 'accepted', label: 'Aceptado', icon: 'checkmark-circle-outline' },
+  { key: 'accepted', label: 'Aceptado por el restaurante', icon: 'checkmark-circle-outline' },
   { key: 'preparing', label: 'Preparando tu pedido', icon: 'flame-outline' },
+  { key: 'ready', label: 'Listo en tienda', icon: 'bag-check-outline' },
   { key: 'picked_up', label: 'Repartidor en camino', icon: 'bicycle-outline' },
   { key: 'delivered', label: 'Entregado', icon: 'home-outline' },
 ];
 
-// 'ready' pinta igual que 'preparing'; 'cancelled' no usa timeline.
 const STEP_INDEX: Record<OrderStatus, number> = {
   pending: 0,
   accepted: 1,
   preparing: 2,
-  ready: 2,
-  picked_up: 3,
-  delivered: 4,
+  ready: 3,
+  picked_up: 4,
+  delivered: 5,
   cancelled: -1,
 };
 
@@ -80,11 +81,11 @@ export default function OrderDetailScreen() {
     };
   }, [id]);
 
-  // Realtime GPS: suscribe al repartidor cuando recogió el pedido.
+  // Realtime GPS: suscribe al repartidor mientras lleva el pedido en camino ('picked_up').
   useEffect(() => {
     const order = detail?.order;
     const driverId = order?.driver_id;
-    const isTracking = order?.status === 'picked_up' || order?.status === 'delivered';
+    const isTracking = order?.status === 'picked_up';
     if (!driverId || !isTracking) return;
 
     let active = true;
@@ -105,7 +106,7 @@ export default function OrderDetailScreen() {
     };
 
     const channel = supabase
-      .channel('driver_tracking')
+      .channel(`driver_tracking_${driverId}_${Date.now()}`)
       .on(
         'postgres_changes',
         {
@@ -151,12 +152,12 @@ export default function OrderDetailScreen() {
     };
   }, [detail?.order]);
 
-  // Realtime: UPDATE de este pedido -> el timeline avanza solo.
+  // Realtime: UPDATE de este pedido y de su pago -> el timeline, driver_id y tiempos avanzan solos.
   useEffect(() => {
     if (!id) return;
 
     const channel = supabase
-      .channel(`order_detail_${id}`)
+      .channel(`order_detail_${id}_${Date.now()}`)
       .on(
         'postgres_changes',
         { event: 'UPDATE', schema: 'public', table: 'orders', filter: `id=eq.${id}` },
@@ -164,8 +165,30 @@ export default function OrderDetailScreen() {
           const updated = payload.new as Order;
           setDetail((prev) =>
             prev && prev.order.id === updated.id
-              ? { ...prev, order: { ...prev.order, status: updated.status } }
+              ? {
+                  ...prev,
+                  order: {
+                    ...prev.order,
+                    ...updated,
+                    restaurants: prev.order.restaurants,
+                  },
+                }
               : prev,
+          );
+        },
+      )
+      .on(
+        'postgres_changes',
+        {
+          event: 'UPDATE',
+          schema: 'public',
+          table: 'order_payments',
+          filter: `order_id=eq.${id}`,
+        },
+        (payload) => {
+          const updatedPayment = payload.new as OrderPayment;
+          setDetail((prev) =>
+            prev ? { ...prev, payment: updatedPayment } : prev,
           );
         },
       )
@@ -193,7 +216,7 @@ export default function OrderDetailScreen() {
       <SafeAreaView className="flex-1 items-center justify-center gap-3 bg-white px-8">
         <Ionicons name="alert-circle-outline" size={40} color="#94A3B8" />
         <Text className="text-center text-sm text-slate-500">
-          {error ?? 'No se encontr├│ el pedido.'}
+          {error ?? 'No se encontró el pedido.'}
         </Text>
         <Pressable
           onPress={() => router.back()}
@@ -205,7 +228,7 @@ export default function OrderDetailScreen() {
     );
   }
 
-  const { order, items, payment } = detail;
+  const { order, items, payment, deliveryPin } = detail;
   const currentIndex = STEP_INDEX[order.status];
   const isCancelled = order.status === 'cancelled';
 
@@ -238,8 +261,8 @@ export default function OrderDetailScreen() {
       </View>
 
       <ScrollView contentContainerStyle={{ padding: 16, gap: 16 }}>
-        {/* Mapa en vivo desde picked_up hasta entregado. */}
-        {(order.status === 'picked_up' || order.status === 'delivered') &&
+        {/* Mapa en vivo mientras el pedido está en camino (picked_up). */}
+        {order.status === 'picked_up' &&
           order.driver_id && (
             <View className="overflow-hidden rounded-2xl border border-slate-200 bg-white">
               {driverCoords?.driverId === order.driver_id ? (
@@ -265,18 +288,30 @@ export default function OrderDetailScreen() {
             <View className="flex-1">
               <Text className="font-bold text-red-700">Pedido cancelado</Text>
               <Text className="text-sm text-red-500">
-                Este pedido fue cancelado y no seguir├í avanzando.
+                Este pedido fue cancelado y no seguirá avanzando.
               </Text>
             </View>
           </View>
         ) : (
           <View className="rounded-2xl border border-slate-200 bg-white p-4">
+            {order.estimated_prep_time != null &&
+              order.estimated_prep_time > 0 &&
+              (order.status === 'accepted' ||
+                order.status === 'preparing' ||
+                order.status === 'ready') && (
+                <View className="mb-4 flex-row items-center gap-2 rounded-xl bg-amber-50 px-3 py-2.5">
+                  <Ionicons name="time-outline" size={18} color="#D97706" />
+                  <Text className="text-xs font-semibold text-amber-800">
+                    Tiempo estimado de preparación: ~{order.estimated_prep_time} min
+                  </Text>
+                </View>
+              )}
             {STEPS.map((step, index) => {
               const isDone = currentIndex >= index;
               const isLast = index === STEPS.length - 1;
               return (
                 <View key={step.key} className="flex-row">
-                  {/* Riel: c├¡rculo + conector */}
+                  {/* Riel: círculo + conector */}
                   <View className="items-center">
                     <View
                       className={`h-9 w-9 items-center justify-center rounded-full ${
@@ -311,6 +346,46 @@ export default function OrderDetailScreen() {
             })}
           </View>
         )}
+
+        {/* Código PIN de entrega segura (4 dígitos) */}
+        {!isCancelled &&
+          order.status !== 'delivered' &&
+          order.fulfillment_type !== 'pickup' &&
+          deliveryPin != null &&
+          deliveryPin.length > 0 && (
+            <View className="gap-3 rounded-2xl border border-blue-200 bg-blue-50/70 p-4">
+              <View className="flex-row items-center gap-2.5">
+                <View className="h-9 w-9 items-center justify-center rounded-full bg-primary/15">
+                  <Ionicons
+                    name="shield-checkmark-outline"
+                    size={20}
+                    color="#208AEF"
+                  />
+                </View>
+                <View className="flex-1">
+                  <Text className="text-sm font-extrabold text-slate-900">
+                    Código PIN de Entrega Segura
+                  </Text>
+                  <Text className="text-xs text-slate-600">
+                    Díctaselo al repartidor únicamente al recibir tu pedido
+                  </Text>
+                </View>
+              </View>
+
+              <View className="flex-row items-center justify-center gap-2.5 py-1">
+                {deliveryPin.split('').map((digit, idx) => (
+                  <View
+                    key={`${idx}-${digit}`}
+                    className="h-12 w-12 items-center justify-center rounded-xl border border-blue-200 bg-white shadow-sm"
+                  >
+                    <Text className="text-xl font-black text-primary">
+                      {digit}
+                    </Text>
+                  </View>
+                ))}
+              </View>
+            </View>
+          )}
 
         {order.status === 'delivered' && (
           <Pressable
@@ -351,11 +426,27 @@ export default function OrderDetailScreen() {
             </View>
           )}
           {order.restaurants?.phone && (
-            <View className="flex-row items-center gap-1.5">
-              <Ionicons name="call-outline" size={14} color="#64748B" />
-              <Text className="text-sm text-slate-500">
-                {order.restaurants.phone}
-              </Text>
+            <View className="mt-1 flex-row items-center justify-between gap-2">
+              <View className="flex-row items-center gap-1.5">
+                <Ionicons name="call-outline" size={14} color="#64748B" />
+                <Text className="text-sm text-slate-600">
+                  {order.restaurants.phone}
+                </Text>
+              </View>
+              <Pressable
+                onPress={() =>
+                  void callPhoneNumber(
+                    order.restaurants?.phone,
+                    'Este restaurante no tiene teléfono registrado.',
+                  )
+                }
+                accessibilityRole="button"
+                accessibilityLabel="Llamar al restaurante"
+                className="flex-row items-center gap-1.5 rounded-full bg-primary/10 px-3 py-1.5 active:opacity-70"
+              >
+                <Ionicons name="call" size={14} color="#208AEF" />
+                <Text className="text-xs font-bold text-primary">Llamar</Text>
+              </Pressable>
             </View>
           )}
         </View>
@@ -392,7 +483,7 @@ export default function OrderDetailScreen() {
                   </Text>
                   {Array.isArray(item.options) && item.options.length > 0 && (
                     <Text className="text-xs text-slate-400 mt-0.5">
-                      {(item.options as Array<{ optionName: string }>).map((o) => o.optionName).join(', ')}
+                      {(item.options as { optionName: string }[]).map((o) => o.optionName).join(', ')}
                     </Text>
                   )}
                 </View>
@@ -408,7 +499,7 @@ export default function OrderDetailScreen() {
         <View className="gap-3 rounded-2xl border border-slate-200 bg-white p-4">
           {payment && (
             <View className="flex-row justify-between">
-              <Text className="text-sm text-slate-500">M├®todo de pago</Text>
+              <Text className="text-sm text-slate-500">Método de pago</Text>
               <Text className="text-sm font-medium uppercase text-slate-900">
                 {payment.payment_method_code}
               </Text>
