@@ -133,6 +133,22 @@ function toStringRecord(
   return result;
 }
 
+async function constantTimeEqual(a: string, b: string): Promise<boolean> {
+  const encoder = new TextEncoder();
+  const [hashA, hashB] = await Promise.all([
+    crypto.subtle.digest("SHA-256", encoder.encode(a)),
+    crypto.subtle.digest("SHA-256", encoder.encode(b)),
+  ]);
+  const bytesA = new Uint8Array(hashA);
+  const bytesB = new Uint8Array(hashB);
+  if (bytesA.length !== bytesB.length) return false;
+  let diff = 0;
+  for (let i = 0; i < bytesA.length; i += 1) {
+    diff |= bytesA[i] ^ bytesB[i];
+  }
+  return diff === 0;
+}
+
 Deno.serve(async (req: Request) => {
   if (req.method !== "POST") {
     return new Response(JSON.stringify({ error: "Method not allowed" }), {
@@ -142,12 +158,10 @@ Deno.serve(async (req: Request) => {
   }
 
   try {
-    const body = (await req.json()) as { notification_id?: string };
-    const notificationId = body.notification_id?.trim();
-
-    if (!notificationId) {
-      return new Response(JSON.stringify({ error: "Missing notification_id" }), {
-        status: 400,
+    const providedSecret = req.headers.get("x-push-webhook-secret")?.trim() ?? "";
+    if (!providedSecret) {
+      return new Response(JSON.stringify({ error: "Unauthorized" }), {
+        status: 401,
         headers: { "Content-Type": "application/json" },
       });
     }
@@ -161,6 +175,39 @@ Deno.serve(async (req: Request) => {
     const supabase = createClient(supabaseUrl, supabaseServiceKey, {
       auth: { persistSession: false, autoRefreshToken: false },
     });
+
+    // Authenticate caller using optional env override or Supabase Vault RPC (service_role only)
+    const envWebhookSecret = Deno.env.get("PUSH_WEBHOOK_SECRET")?.trim();
+    let isAuthorized = false;
+    if (envWebhookSecret) {
+      isAuthorized = await constantTimeEqual(providedSecret, envWebhookSecret);
+    } else {
+      const { data: verified, error: verifyError } = await supabase.rpc(
+        "verify_push_webhook_secret",
+        { p_candidate: providedSecret },
+      );
+      if (verifyError) {
+        throw new Error(`Webhook secret verification failed: ${verifyError.message}`);
+      }
+      isAuthorized = verified === true;
+    }
+
+    if (!isAuthorized) {
+      return new Response(JSON.stringify({ error: "Unauthorized" }), {
+        status: 401,
+        headers: { "Content-Type": "application/json" },
+      });
+    }
+
+    const body = (await req.json()) as { notification_id?: string };
+    const notificationId = body.notification_id?.trim();
+
+    if (!notificationId) {
+      return new Response(JSON.stringify({ error: "Missing notification_id" }), {
+        status: 400,
+        headers: { "Content-Type": "application/json" },
+      });
+    }
 
     const { data: notification, error: notifError } = await supabase
       .from("notifications")

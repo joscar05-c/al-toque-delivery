@@ -1,6 +1,6 @@
 'use client';
 
-import { useState, useEffect, useCallback, useMemo, useRef } from 'react';
+import { useState, useEffect, useCallback, useMemo, useRef, useSyncExternalStore } from 'react';
 import { useRouter } from 'next/navigation';
 import { createClient } from '@/utils/supabase/client';
 import {
@@ -18,8 +18,70 @@ import {
   User,
   Volume2,
   VolumeX,
+  Bell,
+  BellOff,
   BellRing,
 } from 'lucide-react';
+
+type DesktopNotificationPermission = NotificationPermission | 'unsupported';
+
+const permissionListeners = new Set<() => void>();
+
+function subscribeNotificationPermission(listener: () => void) {
+  permissionListeners.add(listener);
+  return () => {
+    permissionListeners.delete(listener);
+  };
+}
+
+function emitNotificationPermissionChange() {
+  permissionListeners.forEach((listener) => listener());
+}
+
+function getNotificationPermissionSnapshot(): DesktopNotificationPermission {
+  if (typeof window === 'undefined' || !('Notification' in window)) {
+    return 'unsupported';
+  }
+  return window.Notification.permission;
+}
+
+function getServerNotificationPermissionSnapshot(): DesktopNotificationPermission {
+  return 'unsupported';
+}
+
+function showDesktopOrderNotification(params: {
+  orderId: string;
+  total: number;
+  fulfillmentType: 'delivery' | 'pickup';
+  onSelect: () => void;
+}) {
+  if (
+    typeof window === 'undefined' ||
+    !('Notification' in window) ||
+    window.Notification.permission !== 'granted'
+  ) {
+    return;
+  }
+
+  try {
+    const shortId = params.orderId.slice(0, 8).toUpperCase();
+    const modeLabel =
+      params.fulfillmentType === 'pickup' ? 'Recojo en tienda' : 'Entrega a domicilio';
+    const notif = new window.Notification(`¡Nuevo pedido! #${shortId}`, {
+      body: `${modeLabel} · Total S/ ${params.total.toFixed(2)}`,
+      icon: '/logo.png',
+      tag: `al-toque-order-${params.orderId}`,
+      requireInteraction: true,
+    });
+    notif.onclick = () => {
+      window.focus();
+      params.onSelect();
+      notif.close();
+    };
+  } catch {
+    // Algunos navegadores móviles restringen `new Notification()` fuera de Service Worker
+  }
+}
 
 /**
  * Reproduce un timbre de cocina de 3 notas usando Web Audio API (sin dependencias externas).
@@ -135,6 +197,15 @@ export default function RealtimeBoard({
     if (typeof window === 'undefined') return true;
     return window.localStorage.getItem('al_toque_kitchen_sound') !== 'off';
   });
+  const [desktopNotifEnabled, setDesktopNotifEnabled] = useState<boolean>(() => {
+    if (typeof window === 'undefined') return true;
+    return window.localStorage.getItem('al_toque_kitchen_desktop_notif') !== 'off';
+  });
+  const desktopPermission = useSyncExternalStore(
+    subscribeNotificationPermission,
+    getNotificationPermissionSnapshot,
+    getServerNotificationPermissionSnapshot,
+  );
   const [newOrderAlert, setNewOrderAlert] = useState<{
     id: string;
     total: number;
@@ -145,6 +216,11 @@ export default function RealtimeBoard({
   useEffect(() => {
     soundEnabledRef.current = soundEnabled;
   }, [soundEnabled]);
+
+  const desktopNotifEnabledRef = useRef(desktopNotifEnabled);
+  useEffect(() => {
+    desktopNotifEnabledRef.current = desktopNotifEnabled;
+  }, [desktopNotifEnabled]);
 
   const knownOrderIdsRef = useRef<Set<string>>(
     new Set(initialOrders.map((o) => o.id)),
@@ -163,6 +239,39 @@ export default function RealtimeBoard({
     }
     if (next) {
       playKitchenChime();
+    }
+  };
+
+  const handleToggleDesktopNotifications = async () => {
+    if (typeof window === 'undefined' || !('Notification' in window)) return;
+
+    if (desktopPermission === 'default') {
+      try {
+        const result = await window.Notification.requestPermission();
+        emitNotificationPermissionChange();
+        if (result === 'granted') {
+          setDesktopNotifEnabled(true);
+          window.localStorage.setItem('al_toque_kitchen_desktop_notif', 'on');
+          try {
+            new window.Notification('Avisos de cocina activados', {
+              body: 'Recibirás una alerta en tu navegador aunque esta pestaña esté en segundo plano.',
+              icon: '/logo.png',
+              tag: 'al-toque-kitchen-test',
+            });
+          } catch {
+            // Ignorar si el navegador bloquea constructor directo
+          }
+        }
+      } catch {
+        // Ignorar errores de solicitud de permiso
+      }
+      return;
+    }
+
+    if (desktopPermission === 'granted') {
+      const next = !desktopNotifEnabled;
+      setDesktopNotifEnabled(next);
+      window.localStorage.setItem('al_toque_kitchen_desktop_notif', next ? 'on' : 'off');
     }
   };
 
@@ -197,14 +306,27 @@ export default function RealtimeBoard({
             knownOrderIdsRef.current.add(newOrder.id);
 
             if (isBrandNewPending) {
+              const total = Number(newOrder.total ?? 0);
+              const fulfillmentType: 'delivery' | 'pickup' =
+                newOrder.fulfillment_type === 'pickup' ? 'pickup' : 'delivery';
               setNewOrderAlert({
                 id: newOrder.id,
-                total: Number(newOrder.total ?? 0),
-                fulfillmentType:
-                  newOrder.fulfillment_type === 'pickup' ? 'pickup' : 'delivery',
+                total,
+                fulfillmentType,
               });
               if (soundEnabledRef.current) {
                 playKitchenChime();
+              }
+              if (desktopNotifEnabledRef.current) {
+                showDesktopOrderNotification({
+                  orderId: newOrder.id,
+                  total,
+                  fulfillmentType,
+                  onSelect: () => {
+                    setActiveTab('pending');
+                    setNewOrderAlert(null);
+                  },
+                });
               }
             }
 
@@ -277,6 +399,24 @@ export default function RealtimeBoard({
       (a, b) => new Date(a.created_at).getTime() - new Date(b.created_at).getTime(),
     );
   }, [initialOrders, realtimePatches, deletedIds, fleetDrivers]);
+
+  const pendingOrdersCount = useMemo(
+    () => orders.filter((o) => o.status === 'pending').length,
+    [orders],
+  );
+
+  // Refleja pedidos pendientes en el título de la pestaña para visibilidad en segundo plano
+  useEffect(() => {
+    if (typeof document === 'undefined') return;
+    const baseTitle = 'Pedidos en Vivo · Al Toque';
+    document.title =
+      pendingOrdersCount > 0
+        ? `(${pendingOrdersCount}) ¡Nuevo pedido! · Al Toque`
+        : baseTitle;
+    return () => {
+      document.title = baseTitle;
+    };
+  }, [pendingOrdersCount]);
 
   const runOrderAction = useCallback(
     async (orderId: string, action: () => Promise<{ error?: string; success?: boolean }>) => {
@@ -385,6 +525,54 @@ export default function RealtimeBoard({
               </>
             )}
           </button>
+
+          {desktopPermission !== 'unsupported' && (
+            <button
+              type="button"
+              onClick={() => void handleToggleDesktopNotifications()}
+              disabled={desktopPermission === 'denied'}
+              title={
+                desktopPermission === 'denied'
+                  ? 'Notificaciones bloqueadas en el navegador. Habilítalas en los permisos del sitio.'
+                  : desktopPermission === 'default'
+                    ? 'Activar notificaciones de escritorio para recibir alertas con la pestaña en segundo plano'
+                    : desktopNotifEnabled
+                      ? 'Notificaciones de escritorio activas (clic para pausar)'
+                      : 'Notificaciones de escritorio pausadas (clic para reanudar)'
+              }
+              className={`inline-flex items-center gap-1.5 text-[11px] font-semibold px-2.5 py-1 rounded-full border transition-colors ${
+                desktopPermission === 'denied'
+                  ? 'bg-red-50 text-red-700 border-red-200 cursor-not-allowed opacity-80'
+                  : desktopPermission === 'granted' && desktopNotifEnabled
+                    ? 'bg-emerald-50 text-emerald-800 border-emerald-200 hover:bg-emerald-100 cursor-pointer'
+                    : desktopPermission === 'default'
+                      ? 'bg-amber-50 text-amber-800 border-amber-200 hover:bg-amber-100 cursor-pointer'
+                      : 'bg-slate-100 text-slate-600 border-slate-200 hover:bg-slate-200 cursor-pointer'
+              }`}
+            >
+              {desktopPermission === 'denied' ? (
+                <>
+                  <BellOff className="w-3.5 h-3.5" />
+                  Avisos bloqueados
+                </>
+              ) : desktopPermission === 'granted' && desktopNotifEnabled ? (
+                <>
+                  <Bell className="w-3.5 h-3.5" />
+                  Avisos PC activos
+                </>
+              ) : desktopPermission === 'default' ? (
+                <>
+                  <BellRing className="w-3.5 h-3.5" />
+                  Activar avisos PC
+                </>
+              ) : (
+                <>
+                  <BellOff className="w-3.5 h-3.5" />
+                  Avisos PC pausados
+                </>
+              )}
+            </button>
+          )}
 
           <span
             className={`text-[11px] font-semibold px-2.5 py-1 rounded-full ${

@@ -57,5 +57,9 @@ declare module 'lucide-react' {
   export const Mail: LucideIcon;
   export const Volume2: LucideIcon;
   export const VolumeX: LucideIcon;
+  export const Bell: LucideIcon;
+  export const BellOff: LucideIcon;
   export const BellRing: LucideIcon;
+  export const Download: LucideIcon;
+  export const MessageSquare: LucideIcon;
 }

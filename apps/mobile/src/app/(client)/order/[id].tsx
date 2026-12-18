@@ -1,9 +1,10 @@
 import { Ionicons } from '@expo/vector-icons';
 import { Image } from 'expo-image';
-import { Redirect, router, useLocalSearchParams } from 'expo-router';
-import { useEffect, useState } from 'react';
+import { Redirect, router, useFocusEffect, useLocalSearchParams } from 'expo-router';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import {
   ActivityIndicator,
+  Modal,
   Pressable,
   ScrollView,
   Text,
@@ -19,6 +20,11 @@ import {
   fetchOrderDetail,
   type OrderFullDetail,
 } from '@/lib/orders';
+import {
+  computeDimensionAverages,
+  fetchOrderReview,
+  type OrderReviewRecord,
+} from '@/lib/survey';
 import { supabase } from '@/lib/supabase';
 import type { Order, OrderPayment, OrderStatus } from '@delivery/shared';
 
@@ -49,6 +55,11 @@ export default function OrderDetailScreen() {
   const { id } = useLocalSearchParams<{ id: string }>();
 
   const [detail, setDetail] = useState<OrderFullDetail | null>(null);
+  const [orderReview, setOrderReview] = useState<OrderReviewRecord | null>(null);
+  const [isCheckingReview, setIsCheckingReview] = useState(false);
+  const [showSurveyModal, setShowSurveyModal] = useState(false);
+  const prevStatusRef = useRef<OrderStatus | null>(null);
+  const promptedRef = useRef(false);
   const [driverCoords, setDriverCoords] = useState<{
     driverId: string;
     latitude: number;
@@ -56,6 +67,48 @@ export default function OrderDetailScreen() {
   } | null>(null);
   const [isLoading, setIsLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
+
+  // Recarga si ya existe encuesta al enfocar la pantalla (actualiza sin F5 tras enviar).
+  useFocusEffect(
+    useCallback(() => {
+      if (!id) return;
+      let cancelled = false;
+      setIsCheckingReview(true);
+
+      fetchOrderReview(id)
+        .then((review) => {
+          if (!cancelled) setOrderReview(review);
+        })
+        .catch(() => {})
+        .finally(() => {
+          if (!cancelled) setIsCheckingReview(false);
+        });
+
+      return () => {
+        cancelled = true;
+      };
+    }, [id]),
+  );
+
+  // Invitación automática cuando el pedido pasa en vivo a 'delivered' sin encuesta previa.
+  useEffect(() => {
+    const status = detail?.order.status ?? null;
+    if (!status) return;
+
+    const prevStatus = prevStatusRef.current;
+    prevStatusRef.current = status;
+
+    if (
+      prevStatus !== null &&
+      prevStatus !== 'delivered' &&
+      status === 'delivered' &&
+      !orderReview &&
+      !promptedRef.current
+    ) {
+      promptedRef.current = true;
+      setShowSurveyModal(true);
+    }
+  }, [detail?.order.status, orderReview]);
 
   // Carga inicial: pedido + items + pago.
   useEffect(() => {
@@ -387,29 +440,54 @@ export default function OrderDetailScreen() {
             </View>
           )}
 
-        {order.status === 'delivered' && (
-          <Pressable
-            onPress={() =>
-              router.push({
-                pathname: '/(client)/order/review/[order_id]',
-                params: { order_id: order.id },
-              })
-            }
-            className="flex-row items-center gap-3 rounded-2xl border border-amber-200 bg-amber-50 p-4 active:opacity-80"
-          >
-            <View className="h-11 w-11 items-center justify-center rounded-full bg-amber-100">
-              <Ionicons name="star" size={21} color="#D97706" />
-            </View>
-            <View className="flex-1">
-              <Text className="font-bold text-amber-900">
-                ¿Cómo fue tu experiencia?
-              </Text>
-              <Text className="mt-0.5 text-sm text-amber-700">
-                Toca para calificar este pedido.
-              </Text>
-            </View>
-            <Ionicons name="chevron-forward" size={18} color="#B45309" />
-          </Pressable>
+        {order.status === 'delivered' && !isCheckingReview && (
+          orderReview ? (
+            <Pressable
+              onPress={() =>
+                router.push({
+                  pathname: '/(client)/order/review/[order_id]',
+                  params: { order_id: order.id },
+                })
+              }
+              className="flex-row items-center gap-3 rounded-2xl border border-emerald-200 bg-emerald-50 p-4 active:opacity-80"
+            >
+              <View className="h-11 w-11 items-center justify-center rounded-full bg-emerald-100">
+                <Ionicons name="checkmark-circle" size={23} color="#059669" />
+              </View>
+              <View className="flex-1">
+                <Text className="font-bold text-emerald-900">
+                  ¡Encuesta completada! ({computeDimensionAverages(orderReview).overall.toFixed(1)} / 5.0)
+                </Text>
+                <Text className="mt-0.5 text-sm text-emerald-700">
+                  Gracias por evaluarnos · Toca para ver tu resumen.
+                </Text>
+              </View>
+              <Ionicons name="chevron-forward" size={18} color="#047857" />
+            </Pressable>
+          ) : (
+            <Pressable
+              onPress={() =>
+                router.push({
+                  pathname: '/(client)/order/review/[order_id]',
+                  params: { order_id: order.id },
+                })
+              }
+              className="flex-row items-center gap-3 rounded-2xl border border-amber-300 bg-amber-50 p-4 active:opacity-80"
+            >
+              <View className="h-11 w-11 items-center justify-center rounded-full bg-amber-100">
+                <Ionicons name="star" size={21} color="#D97706" />
+              </View>
+              <View className="flex-1">
+                <Text className="font-bold text-amber-950">
+                  ¿Cómo fue tu experiencia?
+                </Text>
+                <Text className="mt-0.5 text-sm text-amber-800">
+                  Responde la encuesta de satisfacción (11 preguntas · ~1 min).
+                </Text>
+              </View>
+              <Ionicons name="chevron-forward" size={18} color="#B45309" />
+            </Pressable>
+          )
         )}
 
         {/* Restaurante */}
@@ -526,6 +604,54 @@ export default function OrderDetailScreen() {
           </View>
         </View>
       </ScrollView>
+
+      {/* Invitación automática al completarse la entrega en tiempo real */}
+      <Modal
+        visible={showSurveyModal}
+        transparent
+        animationType="fade"
+        onRequestClose={() => setShowSurveyModal(false)}
+      >
+        <View className="flex-1 items-center justify-center bg-black/50 px-6">
+          <View className="w-full max-w-sm items-center rounded-3xl bg-white p-6 shadow-xl">
+            <View className="h-16 w-16 items-center justify-center rounded-full bg-emerald-100">
+              <Ionicons name="checkmark-circle" size={38} color="#059669" />
+            </View>
+            <Text className="mt-4 text-center text-xl font-extrabold text-slate-900">
+              ¡Tu pedido fue entregado!
+            </Text>
+            <Text className="mt-2 text-center text-sm leading-5 text-slate-500">
+              ¿Nos regalas 1 minuto? Responde esta breve encuesta de 11 preguntas
+              para evaluar tu experiencia con Al Toque.
+            </Text>
+
+            <Pressable
+              onPress={() => {
+                setShowSurveyModal(false);
+                router.push({
+                  pathname: '/(client)/order/review/[order_id]',
+                  params: { order_id: order.id },
+                });
+              }}
+              className="mt-6 w-full flex-row items-center justify-center gap-2 rounded-2xl bg-primary py-4 active:opacity-85"
+            >
+              <Ionicons name="star" size={18} color="#FFFFFF" />
+              <Text className="text-base font-bold text-white">
+                Responder encuesta
+              </Text>
+            </Pressable>
+
+            <Pressable
+              onPress={() => setShowSurveyModal(false)}
+              className="mt-2.5 w-full items-center justify-center rounded-2xl py-3 active:bg-slate-100"
+            >
+              <Text className="text-sm font-semibold text-slate-500">
+                Más tarde
+              </Text>
+            </Pressable>
+          </View>
+        </View>
+      </Modal>
     </SafeAreaView>
   );
 }
