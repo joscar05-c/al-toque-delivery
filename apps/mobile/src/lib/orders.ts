@@ -33,6 +33,29 @@ export interface OrderFullDetail {
   deliveryPin: string | null;
 }
 
+export interface OrderDriverContact {
+  driver_id: string;
+  driver_name: string | null;
+  driver_phone: string | null;
+}
+
+/** Obtiene nombre y teléfono del repartidor asignado (solo en pedidos activos). */
+export async function fetchOrderDriverContact(
+  orderId: string,
+): Promise<OrderDriverContact | null> {
+  const { data, error } = await (
+    supabase.rpc as unknown as (
+      fn: string,
+      args: Record<string, unknown>,
+    ) => Promise<{ data: OrderDriverContact[] | null; error: { message: string } | null }>
+  )('get_order_driver_contact', { p_order_id: orderId });
+
+  if (error || !Array.isArray(data) || data.length === 0) {
+    return null;
+  }
+  return data[0] ?? null;
+}
+
 /** Pedidos del cliente, más recientes primero. */
 export async function fetchClientOrders(
   clientId: string,
