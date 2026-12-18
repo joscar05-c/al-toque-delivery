@@ -18,6 +18,8 @@ import { callPhoneNumber } from '@/lib/contact';
 import { formatDateTime, formatPrice } from '@/lib/format';
 import {
   fetchOrderDetail,
+  fetchOrderDriverContact,
+  type OrderDriverContact,
   type OrderFullDetail,
 } from '@/lib/orders';
 import {
@@ -55,6 +57,7 @@ export default function OrderDetailScreen() {
   const { id } = useLocalSearchParams<{ id: string }>();
 
   const [detail, setDetail] = useState<OrderFullDetail | null>(null);
+  const [driverContact, setDriverContact] = useState<OrderDriverContact | null>(null);
   const [orderReview, setOrderReview] = useState<OrderReviewRecord | null>(null);
   const [isCheckingReview, setIsCheckingReview] = useState(false);
   const [showSurveyModal, setShowSurveyModal] = useState(false);
@@ -205,6 +208,37 @@ export default function OrderDetailScreen() {
     };
   }, [detail?.order]);
 
+  // Carga nombre y teléfono del repartidor asignado mientras el pedido sigue activo.
+  const orderIdForDriver = detail?.order.id ?? null;
+  const orderDriverId = detail?.order.driver_id ?? null;
+  const orderStatusForDriver = detail?.order.status ?? null;
+
+  useEffect(() => {
+    const isActiveWithDriver =
+      Boolean(orderDriverId) &&
+      (orderStatusForDriver === 'accepted' ||
+        orderStatusForDriver === 'preparing' ||
+        orderStatusForDriver === 'ready' ||
+        orderStatusForDriver === 'picked_up');
+
+    if (!orderIdForDriver || !isActiveWithDriver) {
+      return;
+    }
+
+    let cancelled = false;
+    fetchOrderDriverContact(orderIdForDriver)
+      .then((contact) => {
+        if (!cancelled) setDriverContact(contact);
+      })
+      .catch(() => {
+        if (!cancelled) setDriverContact(null);
+      });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [orderIdForDriver, orderDriverId, orderStatusForDriver]);
+
   // Realtime: UPDATE de este pedido y de su pago -> el timeline, driver_id y tiempos avanzan solos.
   useEffect(() => {
     if (!id) return;
@@ -322,14 +356,59 @@ export default function OrderDetailScreen() {
                 <DriverTrackingMap
                   latitude={driverCoords.latitude}
                   longitude={driverCoords.longitude}
+                  destinationLatitude={order.delivery_latitude}
+                  destinationLongitude={order.delivery_longitude}
+                  destinationLabel={order.deliveryAddress}
                 />
               ) : (
-                <View className="h-[250px] items-center justify-center gap-2 bg-slate-100">
+                <View className="h-[260px] items-center justify-center gap-2 bg-slate-100">
                   <ActivityIndicator size="large" color="#208AEF" />
                   <Text className="text-sm text-slate-500">
                     Buscando al repartidor…
                   </Text>
                 </View>
+              )}
+            </View>
+          )}
+
+        {/* Tarjeta del repartidor asignado con botón de llamada directa */}
+        {driverContact &&
+          driverContact.driver_id === order.driver_id &&
+          (order.status === 'accepted' ||
+            order.status === 'preparing' ||
+            order.status === 'ready' ||
+            order.status === 'picked_up') && (
+            <View className="flex-row items-center gap-3 rounded-2xl border border-slate-200 bg-white p-4">
+              <View className="h-11 w-11 items-center justify-center rounded-full bg-blue-50">
+                <Ionicons name="bicycle" size={22} color="#208AEF" />
+              </View>
+              <View className="flex-1">
+                <Text className="text-[11px] font-bold uppercase tracking-wider text-slate-400">
+                  {order.status === 'picked_up'
+                    ? 'Repartidor en camino'
+                    : 'Repartidor asignado'}
+                </Text>
+                <Text
+                  className="mt-0.5 text-sm font-extrabold text-slate-900"
+                  numberOfLines={1}
+                >
+                  {driverContact.driver_name ?? 'Repartidor Al Toque'}
+                </Text>
+                {driverContact.driver_phone && (
+                  <Text className="text-xs text-slate-500">
+                    {driverContact.driver_phone}
+                  </Text>
+                )}
+              </View>
+              {driverContact.driver_phone && (
+                <Pressable
+                  onPress={() => void callPhoneNumber(driverContact.driver_phone)}
+                  accessibilityLabel="Llamar al repartidor"
+                  className="min-h-[44px] flex-row items-center gap-1.5 rounded-xl bg-emerald-600 px-3.5 py-2.5 active:opacity-85"
+                >
+                  <Ionicons name="call" size={16} color="#FFFFFF" />
+                  <Text className="text-xs font-bold text-white">Llamar</Text>
+                </Pressable>
               )}
             </View>
           )}
