@@ -2,7 +2,7 @@
   "expo": {
     "name": "al-toque-delivery",
     "slug": "al-toque-delivery",
-    "version": "1.0.5",
+    "version": "1.0.6",
     "orientation": "portrait",
     "icon": "./assets/images/icon.png",
     "scheme": "altoquedelivery",
@@ -15,7 +15,7 @@
     "android": {
       "googleServicesFile": "./google-services.json",
       "package": "com.deliverygofast1.app",
-      "versionCode": 15,
+      "versionCode": 16,
       "permissions": [
         "com.google.android.gms.permission.AD_ID",
         "android.permission.ACCESS_BACKGROUND_LOCATION",
