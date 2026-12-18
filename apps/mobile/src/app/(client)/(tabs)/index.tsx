@@ -1,6 +1,6 @@
 import { Ionicons } from '@expo/vector-icons';
 import { Image } from 'expo-image';
-import { router } from 'expo-router';
+import { router, useFocusEffect } from 'expo-router';
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import {
   ActivityIndicator,
@@ -22,6 +22,10 @@ import {
   type RestaurantWithCategory,
 } from '@/lib/restaurants';
 import { supabase } from '@/lib/supabase';
+import {
+  fetchPendingReviewOrder,
+  type PendingReviewOrder,
+} from '@/lib/survey';
 import { useUnreadNotificationsCount } from '@/hooks/useUnreadNotificationsCount';
 import { useAuthStore } from '@/store/authStore';
 import { useCheckoutStore } from '@/store/checkoutStore';
@@ -42,6 +46,11 @@ export default function ClientHomeScreen() {
   const selectedAddress = useCheckoutStore((state) => state.selectedAddress);
 
   const [address, setAddress] = useState<Pick<Address, 'street' | 'city'> | null>(null);
+  const [pendingReviewOrder, setPendingReviewOrder] =
+    useState<PendingReviewOrder | null>(null);
+  const [dismissedReviewOrderId, setDismissedReviewOrderId] = useState<
+    string | null
+  >(null);
   const [categories, setCategories] = useState<RestaurantCategory[]>([]);
   const [restaurants, setRestaurants] = useState<RestaurantWithCategory[]>([]);
   const [selectedCategory, setSelectedCategory] = useState<string | null>(null);
@@ -88,6 +97,25 @@ export default function ClientHomeScreen() {
         setAddress(data);
       });
   }, [session]);
+
+  // Verifica si el cliente tiene un pedido recién entregado pendiente de encuesta
+  useFocusEffect(
+    useCallback(() => {
+      const uid = session?.user.id;
+      if (!uid) return;
+      let cancelled = false;
+
+      fetchPendingReviewOrder(uid)
+        .then((pending) => {
+          if (!cancelled) setPendingReviewOrder(pending);
+        })
+        .catch(() => {});
+
+      return () => {
+        cancelled = true;
+      };
+    }, [session?.user.id]),
+  );
 
   const loadData = useCallback(async () => {
     const [cats, rests] = await Promise.all([
@@ -322,6 +350,44 @@ export default function ClientHomeScreen() {
                   </View>
                   <Ionicons name="chevron-forward" size={16} color="#8E98A8" />
                 </Pressable>
+
+                {/* Invitación a completar encuesta del pedido entregado más reciente */}
+                {pendingReviewOrder &&
+                  pendingReviewOrder.id !== dismissedReviewOrderId && (
+                    <View className="mt-2 flex-row items-center gap-3 rounded-2xl border border-amber-200 bg-amber-50 px-3.5 py-3">
+                      <Pressable
+                        onPress={() =>
+                          router.push({
+                            pathname: '/(client)/order/review/[order_id]',
+                            params: { order_id: pendingReviewOrder.id },
+                          })
+                        }
+                        className="flex-1 flex-row items-center gap-3 active:opacity-80"
+                      >
+                        <View className="h-10 w-10 items-center justify-center rounded-full bg-amber-100">
+                          <Ionicons name="star" size={19} color="#D97706" />
+                        </View>
+                        <View className="flex-1">
+                          <Text className="text-xs font-extrabold text-amber-950">
+                            ¡Califica tu pedido de {pendingReviewOrder.restaurantName}!
+                          </Text>
+                          <Text className="mt-0.5 text-[11px] font-medium text-amber-800">
+                            Encuesta breve (11 preguntas) · Toca para responder
+                          </Text>
+                        </View>
+                      </Pressable>
+                      <Pressable
+                        onPress={() =>
+                          setDismissedReviewOrderId(pendingReviewOrder.id)
+                        }
+                        hitSlop={10}
+                        accessibilityLabel="Cerrar recordatorio de encuesta"
+                        className="h-8 w-8 items-center justify-center rounded-full active:bg-amber-100"
+                      >
+                        <Ionicons name="close" size={16} color="#B45309" />
+                      </Pressable>
+                    </View>
+                  )}
               </View>
 
               {/* Barra de búsqueda interactiva y botón de filtros */}
